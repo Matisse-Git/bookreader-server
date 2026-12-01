@@ -519,10 +519,10 @@ async fn edit_series(State(st): S, dev: Device, Path(id): Path<i64>, Json(e): Js
     } else if e.clear_match {
         st.db.write(move |tx| {
             let seq = next_seq(tx)?;
-            Ok(tx.execute("UPDATE series SET anilist_id = NULL, anilist_json = NULL, match_state = 'none', seq = ?2 WHERE id = ?1", params![id, seq])?)
+            Ok(tx.execute("UPDATE series SET anilist_id = NULL, anilist_json = NULL, match_state = 'kept', match_candidates = NULL, seq = ?2 WHERE id = ?1", params![id, seq])?)
         })
         .await?;
-        notes.push("Match removed".into());
+        notes.push("Kept without AniList".into());
     }
     for n in notes {
         log_edit(&st, id, n, dev.name.clone()).await;
