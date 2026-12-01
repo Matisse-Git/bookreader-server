@@ -47,6 +47,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/admin/api/update/check", post(update_check))
         .route("/admin/api/update/install", post(update_install))
         .route("/admin/api/anilist/disconnect", post(anilist_disconnect))
+        .route("/admin/api/tray", get(tray_state))
+        .route("/admin/api/tray/check", post(tray_check))
+        .route("/admin/api/tray/install", post(tray_install))
 }
 
 async fn index() -> Html<&'static str> {
@@ -428,6 +431,10 @@ async fn update_check(State(st): S, _u: WebUser) -> R<Json<Value>> {
 }
 
 async fn update_install(State(st): S, _u: WebUser) -> R<Json<Value>> {
+    start_install(&st)
+}
+
+fn start_install(st: &Arc<AppState>) -> R<Json<Value>> {
     let s = st.clone();
     {
         let mut u = st.update.lock();
@@ -454,4 +461,36 @@ async fn anilist_disconnect(State(st): S, u: WebUser) -> R<Json<Value>> {
         st.emit(Event::Changed { seq });
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+// The tray icon on this PC asks for the server's state and can check for and install updates. Only from
+// this PC (like the password reset); the update itself is still checked against the release's digest.
+
+fn tray_only(addr: &SocketAddr, headers: &HeaderMap) -> R<()> {
+    if from_this_pc(addr, headers) { Ok(()) } else { Err(err(StatusCode::FORBIDDEN, "Only the BookReader Server icon on this PC can use this.")) }
+}
+
+fn tray_json(st: &Arc<AppState>) -> Value {
+    let update = st.update.lock().clone();
+    json!({
+        "version": crate::config::VERSION,
+        "name": st.cfg.read().name.clone(),
+        "update": update.map(|u| json!({ "version": u.version, "installing": u.installing, "progress": u.progress, "error": u.error })),
+    })
+}
+
+async fn tray_state(State(st): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> R<Json<Value>> {
+    tray_only(&addr, &headers)?;
+    Ok(Json(tray_json(&st)))
+}
+
+async fn tray_check(State(st): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> R<Json<Value>> {
+    tray_only(&addr, &headers)?;
+    crate::update::check(&st).await.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Couldn’t check for updates: {e:#}")))?;
+    Ok(Json(tray_json(&st)))
+}
+
+async fn tray_install(State(st): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> R<Json<Value>> {
+    tray_only(&addr, &headers)?;
+    start_install(&st)
 }

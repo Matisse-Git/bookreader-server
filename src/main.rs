@@ -13,6 +13,7 @@ mod recycle;
 mod scan;
 mod server;
 mod service;
+mod session;
 mod state;
 mod update;
 mod watch;

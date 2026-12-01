@@ -1,4 +1,5 @@
-//! Runs as the Windows service "BookReaderServer" so it starts with the PC, before anyone signs in.
+//! Runs as the Windows service "BookReaderServer". The BookReader Server program (bookreader-tray.exe)
+//! starts it when it opens and stops it on Exit, so it runs whenever the program does, like Plex.
 
 pub const NAME: &str = "BookReaderServer";
 pub const DISPLAY: &str = "BookReader Server";
@@ -55,6 +56,7 @@ mod imp {
         };
         let handle = service_control_handler::register(NAME, handler)?;
         handle.set_service_status(status(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN, 0))?;
+        crate::session::start_tray_soon();
         let res = rt.block_on(crate::server::run(crate::server::Options::default(), async move {
             let _ = rx.wait_for(|v| *v).await;
         }));
@@ -73,7 +75,8 @@ mod imp {
             name: NAME.into(),
             display_name: DISPLAY.into(),
             service_type: ServiceType::OWN_PROCESS,
-            start_type: ServiceStartType::AutoStart,
+            // Started and stopped by the BookReader Server program (the tray icon), like any app.
+            start_type: ServiceStartType::OnDemand,
             error_control: ServiceErrorControl::Normal,
             executable_path: std::env::current_exe()?,
             launch_arguments: vec!["service-main".into()],
@@ -89,6 +92,7 @@ mod imp {
             }
             Err(_) => mgr.create_service(&info, access)?,
         };
+        allow_signed_in_users();
         svc.set_description("Serves your manga and comics to BookReader on iPhone and iPad. Settings: http://localhost:7878")?;
         let restart = ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(10) };
         svc.update_failure_actions(ServiceFailureActions {
@@ -98,6 +102,19 @@ mod imp {
             actions: Some(vec![restart.clone(), restart.clone(), restart]),
         })?;
         Ok(())
+    }
+
+    /// Lets whoever is signed in at the PC start and stop the service, so the tray icon can restart it
+    /// and "Stop Server and Exit" works without an administrator prompt. Otherwise Windows' defaults.
+    fn allow_signed_in_users() {
+        use std::os::windows::process::CommandExt;
+        const SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
+        let sc = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\sc.exe");
+        match std::process::Command::new(sc).args(["sdset", NAME, SDDL]).creation_flags(0x0800_0000).output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => eprintln!("warning: couldn’t let the tray icon control the service: {}", String::from_utf8_lossy(&o.stdout).trim()),
+            Err(e) => eprintln!("warning: couldn’t run sc.exe: {e}"),
+        }
     }
 
     pub fn uninstall() -> Result<()> {

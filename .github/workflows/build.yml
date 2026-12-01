@@ -67,4 +67,6 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/v')"
         with:
           name: bookreader-server
-          path: target/release/bookreader-server.exe
+          path: |
+            target/release/bookreader-server.exe
+            target/release/bookreader-tray.exe
