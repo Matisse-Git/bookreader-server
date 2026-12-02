@@ -43,6 +43,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/v1/upload", post(upload))
         .route("/api/v1/anilist", get(crate::anilist::status).post(crate::anilist::connect).delete(crate::anilist::disconnect))
         .route("/api/v1/anilist/search", get(crate::anilist::search))
+        .route("/api/v1/anilist/hidden/{media_id}", put(put_anilist_hidden))
 }
 
 // ---------- server & pairing ----------
@@ -106,7 +107,7 @@ async fn me(State(st): S, dev: Device) -> R<Json<Value>> {
     let update = st.update.lock().clone().map(|u| u.version);
     Ok(Json(json!({ "deviceId": dev.id, "deviceName": dev.name, "user": { "id": uid, "name": uname },
         "server": { "id": cfg.server_id, "name": cfg.name, "version": crate::config::VERSION, "updateAvailable": update,
-                    "lan": a.lan, "tailscale": a.tailscale.or(a.tailscale_ip) } })))
+                    "lan": a.lan, "tailscale": a.tailscale.or(a.tailscale_ip), "root": cfg.root.display().to_string() } })))
 }
 
 // ---------- sync ----------
@@ -192,8 +193,12 @@ async fn sync(State(st): S, dev: Device, Query(q): Query<SyncQ>) -> R<Json<Value
                 Ok(json!({ "id": r.get::<_, String>(0)?, "volumeId": r.get::<_, i64>(1)?, "device": r.get::<_, Option<String>>(2)?,
                            "started": r.get::<_, i64>(3)?, "ended": r.get::<_, i64>(4)?, "pages": r.get::<_, i64>(5)? }))
             })?;
+            let anilist_hidden = rows(c, "SELECT media_id, hidden FROM anilist_hidden WHERE user_id = ?1 AND seq > ?2", params![uid, since], |r| {
+                Ok(json!({ "mediaId": r.get::<_, i64>(0)?, "hidden": r.get::<_, i64>(1)? != 0 }))
+            })?;
             Ok(json!({ "seq": seq, "full": since == 0, "libraries": libraries, "series": series, "volumes": volumes, "progress": progress,
-                       "seriesState": series_state, "bookmarks": bookmarks, "collections": collections, "sessions": sessions }))
+                       "seriesState": series_state, "bookmarks": bookmarks, "collections": collections, "sessions": sessions,
+                       "anilistHidden": anilist_hidden }))
         })
         .await?;
     Ok(Json(out))
@@ -358,6 +363,29 @@ async fn put_series_state(State(st): S, dev: Device, Path(sid): Path<i64>, Json(
     changed(&st).await;
     st.anilist_now.notify_one();
     Ok(Json(json!({ "accepted": won })))
+}
+
+#[derive(Deserialize)]
+struct HiddenIn {
+    hidden: bool,
+}
+
+/// "Don't Show in Library" on a missing AniList series, kept per person so every device agrees.
+async fn put_anilist_hidden(State(st): S, dev: Device, Path(media_id): Path<i64>, Json(b): Json<HiddenIn>) -> R<Json<Value>> {
+    let uid = dev.user_id;
+    st.db
+        .write(move |tx| {
+            let seq = next_seq(tx)?;
+            tx.execute(
+                "INSERT INTO anilist_hidden(user_id, media_id, hidden, updated, seq) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(user_id, media_id) DO UPDATE SET hidden = ?3, updated = ?4, seq = ?5",
+                params![uid, media_id, b.hidden as i64, now_ms(), seq],
+            )?;
+            Ok(())
+        })
+        .await?;
+    changed(&st).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn changed(st: &Arc<AppState>) {
