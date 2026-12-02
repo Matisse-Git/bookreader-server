@@ -31,7 +31,14 @@ async fn gql(st: &AppState, query: &str, vars: Value, token: Option<&str>) -> Re
     }
     if !status.is_success() {
         let msg = body["errors"][0]["message"].as_str().unwrap_or("request failed");
-        bail!("AniList: {msg} ({status})");
+        // "validation" errors say which field AniList refused.
+        let detail = body["errors"][0]["validation"].as_object().map(|v| {
+            v.iter().map(|(k, m)| format!("{k}: {}", m[0].as_str().unwrap_or("invalid"))).collect::<Vec<_>>().join("; ")
+        });
+        match detail {
+            Some(d) if !d.is_empty() => bail!("AniList: {msg} ({d})"),
+            _ => bail!("AniList: {msg} ({status})"),
+        }
     }
     Ok(body["data"].clone())
 }
@@ -185,7 +192,14 @@ async fn sync_round(st: &Arc<AppState>) -> Result<()> {
             let status = status_for(status.as_deref()).or(if vols.is_some() { Some("CURRENT") } else { None });
             let Some(status) = status else { continue };
             let score_raw = score.map(|s| if s <= 10.0 { (s * 10.0).round() as i64 } else { s.round() as i64 });
-            let payload = json!({ "mediaId": aid, "progressVolumes": vols, "status": status, "scoreRaw": score_raw });
+            // AniList refuses explicit nulls ("validation"): leave out what isn't known.
+            let mut payload = json!({ "mediaId": aid, "status": status });
+            if let Some(v) = vols {
+                payload["progressVolumes"] = json!(v);
+            }
+            if let Some(s) = score_raw.filter(|s| *s > 0) {
+                payload["scoreRaw"] = json!(s);
+            }
             if pushed.as_deref() == Some(payload.to_string().as_str()) {
                 continue;
             }
